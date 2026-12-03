@@ -1,7 +1,9 @@
 """Dataset overview and image features (Task 1 Q1)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -106,23 +108,32 @@ def image_features(image: Image.Image) -> np.ndarray:
     return np.concatenate([*blocks, color]).astype(np.float32)
 
 
-def extract_image_blocks(dataset_path: Path, splits_path: Path, output: Path) -> None:
+def _extract_image_row(row: tuple[str, bytes | dict]) -> tuple[str, np.ndarray]:
+    sample_id, payload = row
+    try:
+        return sample_id, image_features(decode_image(payload))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot extract features for image {sample_id!r}") from error
+
+
+def extract_image_blocks(dataset_path: Path, splits_path: Path, output: Path,
+                         splits: tuple[str, ...] = SPLITS) -> None:
     output.mkdir(parents=True, exist_ok=True)
-    for split in SPLITS:
-        rows = load_split(split, columns=[], dataset_path=dataset_path, splits_path=splits_path)
-        sample_ids = rows["sample_id"].tolist()
-        positions = {sample_id: index for index, sample_id in enumerate(sample_ids)}
-        vectors = np.empty((len(sample_ids), IMAGE_DIM), dtype=np.float32)
-        for sample_id, payload in image_batches(dataset_path, sample_ids):
-            try:
-                vectors[positions.pop(sample_id)] = image_features(decode_image(payload))
-            except (OSError, ValueError) as error:
-                raise ValueError(f"Cannot extract features for image {sample_id!r}") from error
-        if positions:
-            raise ValueError(f"Missing {len(positions)} images from {split}")
-        path = output / f"image_{split}.npz"
-        save_feature_block(path, sample_ids, vectors)
-        print(f"{path}: {vectors.shape[0]} samples x {vectors.shape[1]} features", flush=True)
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        for split in splits:
+            rows = load_split(split, columns=[], dataset_path=dataset_path, splits_path=splits_path)
+            sample_ids = rows["sample_id"].tolist()
+            positions = {sample_id: index for index, sample_id in enumerate(sample_ids)}
+            vectors = np.empty((len(sample_ids), IMAGE_DIM), dtype=np.float32)
+            images = image_batches(dataset_path, sample_ids)
+            while batch := list(islice(images, 32)):
+                for sample_id, vector in workers.map(_extract_image_row, batch):
+                    vectors[positions.pop(sample_id)] = vector
+            if positions:
+                raise ValueError(f"Missing {len(positions)} images from {split}")
+            path = output / f"image_{split}.npz"
+            save_feature_block(path, sample_ids, vectors)
+            print(f"{path}: {vectors.shape[0]} samples x {vectors.shape[1]} features", flush=True)
 
 
 def describe_dataset(dataset_path: Path, splits_path: Path, output: Path) -> None:
