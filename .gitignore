@@ -1,0 +1,16 @@
+/data/
+/raw/
+/submission/
+/artifacts/
+*.parquet
+*.npz
+*.zip
+*.wav
+*.mp4
+*.heic
+*.jpeg
+*.jpg
+.env*
+.venv/
+__pycache__/
+.ipynb_checkpoints/
